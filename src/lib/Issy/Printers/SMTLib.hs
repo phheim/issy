@@ -13,6 +13,7 @@
 module Issy.Printers.SMTLib
   ( toString
   , toQuery
+  , toMultiQuery
   , funcToString
   , sortToString
   ) where
@@ -44,22 +45,40 @@ toString f = t2Term (FOL.unusedPrefix "qv" f ++ "x", 0) f
 -- "(declare-const x Int)(assert (< (x + 1) 0))".
 toQuery :: Term -> String
 toQuery f =
-  concatMap
-    (\(v, t) ->
-       case t of
-         SFunc sargs starg ->
-           "(declare-fun "
-             ++ v
-             ++ " ("
-             ++ concatMap ((" " ++) . sortToString) sargs
-             ++ " ) "
-             ++ sortToString starg
-             ++ ")"
-         _ -> "(declare-const " ++ v ++ " " ++ sortToString t ++ ")")
-    (Map.toList (FOL.bindings f))
+  declarationsToString f
     ++ "(assert "
     ++ toString f
     ++ ")"
+
+-- | Print multiple terms as an SMTlib query. Similar to 'toQuery', but a common variable
+--   declaration is followed by one assert per term.
+toMultiQuery :: [Term] -> String
+toMultiQuery fs =
+  declarationsToString (FOL.andf fs)
+    ++ concatMap
+      (\f ->
+        "(assert "
+          ++ toString f
+          ++ ")"
+      )
+      fs
+
+-- | SMTLib represenation of the declartions for the variables in a term.
+declarationsToString :: Term -> String
+declarationsToString f =
+  concatMap
+  (\(v, t) ->
+      case t of
+        SFunc sargs starg ->
+          "(declare-fun "
+            ++ v
+            ++ " ("
+            ++ concatMap ((" " ++) . sortToString) sargs
+            ++ " ) "
+            ++ sortToString starg
+            ++ ")"
+        _ -> "(declare-const " ++ v ++ " " ++ sortToString t ++ ")")
+  (Map.toList (FOL.bindings f))
 
 -- | SMTLib representation of a sort symbol.
 sortToString :: Sort -> String

@@ -56,6 +56,7 @@ module Issy.Solver.GameInterface
   , inducedSubArena
   , addConstants
   , syntCPre
+  , syntCPreGen
   , -- Visit counting
     VisitCounter
   , noVisits
@@ -255,6 +256,10 @@ removeAttrEnv conf st (Sym a) = Sym <$> Sym.removeAttrEnv conf st a
 syntCPre ::
      Config -> Arena -> Symbol -> (Loc -> Integer) -> Loc -> Term -> SymSt -> IO [(Symbol, Term)]
 syntCPre conf = liftG (RPG.syntCPre conf) (Sym.syntCPre conf)
+
+syntCPreGen ::
+     Config -> Arena -> Symbol -> [(Symbol, Maybe Integer)] -> (Loc -> Integer) -> Loc -> Term -> SymSt -> IO [(Symbol, Term)]
+syntCPreGen conf = liftG (RPG.syntCPreGen conf) (Sym.syntCPreGen conf)
 
 ---------------------------------------------------------------------------------------------------
 -- Special Things

@@ -51,6 +51,7 @@ module Issy.Games.SymbolicArena
   , inducedSubArena
   , -- Synthesis
     syntCPre
+  , syntCPreGen
   ) where
 
 ---------------------------------------------------------------------------------------------------
@@ -68,6 +69,7 @@ import qualified Issy.Logic.Reasoning as FOLR
 import qualified Issy.Logic.SMT as SMT
 import qualified Issy.Utils.OpenList as OL
 import Issy.Logic.FOL (intConst)
+import qualified Issy.Printers.SMTLib as SMTLib
 
 ---------------------------------------------------------------------------------------------------
 -- Arena
@@ -282,7 +284,7 @@ removeAttrEnv conf st arena =
 -- | As 'removeAttrSys' but for the system player.
 removeAttrSys :: Config -> SymSt -> Arena -> IO Arena
 removeAttrSys conf st arena = do
-  interSt <- SymSt.simplify conf $ SymSt.symSt (locSet arena) (\l -> sysPre arena l (SymSt.get st))
+  interSt <- SymSt.simplifyStrong conf $ SymSt.symSt (locSet arena) (\l -> sysPre arena l (SymSt.get st))
   arena <-
     pure
       $ foldl
@@ -500,6 +502,79 @@ syntCPre conf arena locVar toLoc loc cond targ = do
   where
     isSkolem skv v  = any ((v ==) . fst) skv 
     containsNoSkolem skv term = not (any (isSkolem skv) $ (FOL.frees term))
+
+syntCPreGen ::
+     Config -> Arena -> Symbol -> [(Symbol, Maybe Integer)] -> (Loc -> Integer) -> Loc -> Term -> SymSt -> IO [(Symbol, Term)]
+syntCPreGen conf arena locVar params toLoc loc cond targ = do
+  lgd conf ["Synthesize (generalization) in", locName arena loc]
+  lgv conf ["target: ", SymSt.toString (locName arena) targ]
+  let vs = variables arena
+  let skolemVars = (locVar, FOL.SInt) : map (\v -> (v, Vars.sortOf vs v)) (Vars.stateVarL' vs)
+
+  let transTerms = map (trans arena loc) $ succL arena loc
+  let eqHints =
+        Map.map (filter (containsNoSkolem skolemVars)) $
+        Map.insert locVar (map (intConst . toLoc) $ succL arena loc) $
+        Map.fromSet
+          (eqHintsVar vs transTerms)
+          (Vars.stateVars' vs)
+
+  validInputSimpl <- SMT.simplify conf $ validInput arena loc -- TODO This could be precomputed
+  cond <-  SMT.simplify conf $ cond
+  let preCond = FOL.andf [validInputSimpl, cond, domain arena loc]
+  let postCond =
+        FOL.orfL (succL arena loc) $ \loc' ->
+          FOL.andf
+            [ FOL.equal (FOL.ivarT locVar) (FOL.intConst (toLoc loc'))
+            , trans arena loc loc'
+            , Vars.primeT vs (domain arena loc')
+            , Vars.primeT vs (SymSt.get targ loc')
+            ]
+
+  preCond <-  SMT.simplifyStrongConfigurable conf 1 preCond
+  postCond <- SMT.simplifyStrongConfigurable conf 1 postCond
+  
+  let paramsRange = FOL.andf $ map paramRange params
+
+  let condQ = FOL.exists paramVars $ FOL.andf [paramsRange, cond]
+  let preCondParamFree = FOL.andf [validInputSimpl, domain arena loc, condQ]
+  preCondParamFree <- SMT.simplifyStrongConfigurable conf 1 $ preCondParamFree
+
+  let varsWithHints = map (\(v,s) -> (v, FOL.var v s, Map.findWithDefault [] v eqHints)) skolemVars
+  let eqsPerVariable = filter (\(_,_,eqs)->not.null $ eqs) varsWithHints
+  let eqHintsEncoded = FOL.andfL eqsPerVariable encodeVarHint
+  let eqHintsTerm = FOL.andf [postCond, eqHintsEncoded]
+  let canUseEqHints = FOL.andf [ FOL.neg $ FOL.exists (map fst skolemVars) eqHintsTerm, preCond]
+  res <- SMT.sat conf canUseEqHints
+  let postCond' = if res then postCond else eqHintsTerm
+  let implicationCond =  preCond `FOL.impl` postCond'
+  implicationCond <- SMT.simplifyStrongConfigurable conf 1 $ implicationCond
+  let postCondParamFree  = FOL.forAll paramVars $ paramsRange `FOL.impl` implicationCond
+  postCondParamFree <- SMT.simplifyStrongConfigurable conf 1 $ postCondParamFree
+
+  skolems <- FOLR.skolemize conf skolemVars eqHints preCondParamFree postCondParamFree
+  when (any ((`Map.notMember` skolems) . fst) skolemVars)
+    $ error "assert: found unmapped skolem variable"
+  when (any (\(v, _) -> any (elem v . FOL.frees) skolems) skolemVars)
+    $ error "assert: use skolem variables in skolem function"
+  pure
+    $ map
+        (\(var, _) ->
+           if var == locVar
+             then (var, skolems ! var)
+             else (Vars.unprime var, skolems ! var))
+        skolemVars
+
+  where
+    paramVars = map fst params
+    encodeVarHint (_,v,eqs) = 
+      FOL.orfL eqs (FOL.equal v)
+    isSkolem skv v  = any ((v ==) . fst) skv 
+    containsNoSkolem skv term = not (any (isSkolem skv) $ (FOL.frees term))
+    paramRange (pv, pb) = case pb of
+        Nothing -> (FOL.ivarT pv `FOL.geqT` FOL.intConst 1)
+        Just b  -> FOL.andf [(FOL.ivarT pv `FOL.geqT` FOL.intConst 1),
+                             (FOL.ivarT pv `FOL.leqT` FOL.intConst b)]
 
 eqHintsVar :: Variables -> [Term] -> Symbol -> [Term]
 eqHintsVar vs transTerms vp = case hints of

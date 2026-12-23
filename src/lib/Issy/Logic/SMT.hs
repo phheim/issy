@@ -22,8 +22,13 @@ module Issy.Logic.SMT
   , -- Simplification
     simplify
   , simplifyUF
+  , simplifyStrong
+  , simplifyStrongConfigurable
+  , simplifyQE
   , trySimplify
   , trySimplifyUF
+  , trySimplifyStrong
+  , trySimplifyExt
   , -- Max SMT
     optPareto
   , tryOptPareto
@@ -34,15 +39,17 @@ import Data.Map ((!?))
 import Data.Maybe (fromMaybe)
 import qualified Data.Set as Set
 import System.Exit (die)
+import System.Process (readProcessWithExitCode)
 
-import Issy.Config (Config, debug, z3cmd, safeMode)
+import Issy.Config (Config, debug, z3cmd, strongSimplification, extSimpScript, extSimpTimeOut, safeMode)
 import Issy.Logic.FOL (Model, Term)
 import qualified Issy.Logic.FOL as FOL
-import qualified Issy.Logic.Polyhedra as Poly (normalize)
+import qualified Issy.Logic.Polyhedra as Poly (normalize, normalizeFast)
 import qualified Issy.Parsers.SMTLib as SMTLib
 import qualified Issy.Printers.SMTLib as SMTLib
 import Issy.Utils.Extra (noTimeout, runTO)
 import Issy.Utils.Logging
+import Issy.Utils.Extra (firstLine)
 
 ---------------------------------------------------------------------------------------------------
 -- SMT Solving
@@ -124,21 +131,36 @@ z3SimplifyQEFree =
 z3SimplifyUF :: [String]
 z3SimplifyUF = ["simplify", "blast-term-ite", "nnf", "propagate-ineqs", guardedQE "qe", "simplify"]
 
+
+qeTactic :: String
+--qeTactic = "(and-then simplify qe-light simplify (or-else (try-for qe2 30000) simplify qe))"
+qeTactic = "(and-then simplify  (or-else (try-for" ++ guardedQE "qe2" ++ " 10000) (and-then " ++ guardedQE "qe-light" ++ " simplify " ++ guardedQE "qe" ++ " simplify " ++ guardedQE "qe2" ++ ")))"
+
+z3SimplifyPartial :: [String]
+z3SimplifyPartial = ["(when has-quantifiers " ++ qeTactic ++ ")"] ++ z3SimplifyQEFreePartial 
+--  ["simplify", "qe-light", "propagate-ineqs", "unit-subsume-simplify", "qe2"] ++ z3SimplifyQEFreePartial
+z3SimplifyQEFreePartial :: [String]
+z3SimplifyQEFreePartial =
+  [ "simplify", "blast-term-ite", "simplify"]
+
+z3SimplifyQE :: [String]
+z3SimplifyQE = ["simplify", guardedQE "qe-light", "propagate-ineqs", "unit-subsume-simplify", guardedQE "qe2"] ++ z3SimplifyQEFreePartial
+
 -- | Simplifies a term using SMT tactics. The given term must be free
 -- of uninterpreted functions. The methods might diverge.
 simplify :: Config -> Term -> IO Term
 simplify conf = noTimeout . trySimplify conf Nothing
 
-simplifyWith :: Term -> [String]
-simplifyWith term
-  | FOL.quantifierFree term = z3SimplifyQEFree
-  | otherwise = z3Simplify
+simplifyWith :: Term -> [String] -> [String] -> [String]
+simplifyWith term tacsQF tacs
+  | FOL.quantifierFree term = tacsQF
+  | otherwise = tacs
 
 -- | Like 'simplify' but with an optional timeout in seconds.
 -- If a timeout is given, this methods will terminate.
 trySimplify :: Config -> Maybe Int -> Term -> IO (Maybe Term)
 trySimplify conf to term = do
-  simpTerm <- simplifyTacs conf to (simplifyWith term) term
+  simpTerm <- simplifyTacs conf to (simplifyWith term z3SimplifyQEFree z3Simplify) term
   case simpTerm of
     Nothing -> pure Nothing
     Just simpTerm -> do
@@ -216,6 +238,63 @@ z3TacticList =
     [t] -> t
     t:tr -> "(and-then " ++ t ++ " " ++ z3TacticList tr ++ ")"
 
+-- | Simplifies a term using SMT tactics possibly followed by applying an external simplifier.
+-- Whether external simplifier is used is determined by conf . 
+-- The given term must be free of uninterpreted functions. The methods might diverge.
+simplifyStrong :: Config -> Term -> IO Term
+simplifyStrong conf = noTimeout . trySimplifyStrong conf Nothing Nothing
+
+-- | Simplifies a term using SMT tactics focusing on QE. 
+-- The given term must be free of uninterpreted functions. The methods might diverge.
+simplifyQE :: Config -> Term -> IO Term
+simplifyQE conf = noTimeout . trySimplifyQE conf Nothing
+
+-- | Like simplifyStrong but with an optional optional argiment that determines 
+-- the aggressiveness of the external simplification (if applicable).
+simplifyStrongConfigurable :: Config -> Int -> Term -> IO Term
+simplifyStrongConfigurable conf strength = noTimeout . trySimplifyStrong conf Nothing (Just strength)
+
+-- | Like 'simplifyStrong' but with an optional timeout (in seconds) for trySimplify.
+-- The external simplifier is always called with a timeout provided in Config.hs. 
+-- The optional strength determines the aggressiveness of the external simplification. 
+trySimplifyStrong :: Config -> Maybe Int -> Maybe Int ->Term -> IO (Maybe Term)
+trySimplifyStrong conf to strength term
+  | not (strongSimplification conf) = trySimplify conf to term
+  | otherwise = do
+    simpTerm <- simplifyTacs conf to (simplifyWith term z3SimplifyQEFreePartial z3SimplifyPartial) term
+    case simpTerm of
+      Just simpTerm -> do
+        simpTerm <- assertM
+            conf
+            simpTerm
+            (valid conf (simpTerm `FOL.iff` term))
+            "SMT.trySimplifyStrong: terms differ"
+        trySimplifyExt conf (extSimpTimeOut conf) strength simpTerm
+      Nothing -> trySimplifyExt conf (extSimpTimeOut conf) strength term
+
+trySimplifyExt :: Config -> Int -> Maybe Int -> Term -> IO (Maybe Term)
+trySimplifyExt conf to strength f
+  | f == FOL.true || f == FOL.false = pure (Just f)
+  | FOL.ufFree f = do
+      let query = SMTLib.toQuery f
+      callExtSimplifier conf to strength query $ \res ->
+        case SMTLib.parseSimplifierRes (FOL.bindings f !?) res of
+          Right res -> Just res
+          _ -> Just $ Poly.normalizeFast f
+  | otherwise = pure (Just f)
+
+trySimplifyQE :: Config -> Maybe Int -> Term -> IO (Maybe Term)
+trySimplifyQE conf to term = do
+  simpTerm <- simplifyTacs conf to (simplifyWith term z3SimplifyQEFreePartial z3SimplifyQE) term
+  case simpTerm of
+    Nothing -> pure Nothing
+    Just simpTerm -> Just
+      <$> assertM
+            conf
+            simpTerm
+            (valid conf (simpTerm `FOL.iff` term))
+            "SMT.trySimplifyQE: terms differ"
+
 ---------------------------------------------------------------------------------------------------
 -- Optimal Solving
 ---------------------------------------------------------------------------------------------------
@@ -259,5 +338,19 @@ callz3 conf to query parse = do
       case parse res of
         Just res -> pure (Just res)
         _ -> die $ "z3 returned unexpected: \"" ++ res ++ "\" on \"" ++ query ++ "\""
+
+
+callExtSimplifier :: Config -> Int -> Maybe Int -> String -> (String -> Maybe a) -> IO (Maybe a)
+callExtSimplifier conf to strength query parse = do
+  lgv conf ["External simplifier running"]
+  lgv conf ["External simplifier query:", query]
+  (_, res, _) <- case strength of
+                  Nothing -> readProcessWithExitCode (extSimpScript conf) [show to, ""] query
+                  Just strength -> readProcessWithExitCode (extSimpScript conf) [show to, show strength] query
+  
+  lgv conf ["External simplifier terminated with", firstLine res]
+  lgv conf ["External simplifier result:", res]
+  pure $ parse res
+
 ---------------------------------------------------------------------------------------------------
 ---------------------------------------------------------------------------------------------------

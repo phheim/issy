@@ -88,6 +88,15 @@ help =
   , ""
   , "   --enable-summaries : enable computation of enforcement summaries"
   , ""
+  , "   --gen TYPE"
+  , "       l1 : level 1 generalization enabled"
+  , "       l2 : level 1 and 2 generalization enabled (default)"
+  , "       no  : generalization disabled"
+  , ""
+  , "   --simp TYPE"
+  , "       basic   : basic SMT simplification"
+  , "       strong  : strong redundancy and polyhedra simplification (default)"
+  , ""
   , "   --remove-rpgs : translate RPGs to symbolic games befor solving (experimental)"
   , ""
   , " Synthesis:"
@@ -106,11 +115,20 @@ help =
   , "   --caller-muval CMD : path or command that calls coars MuVal with a timeout"
   , "                        as argument and the input on STDIN"
   , "                          needed : for --pruning 2 and --pruning 3"
-  , "                          default: 'call-muval.sh'"
+  , "                          default: 'scripts/call-muval.sh'"
   , "   --caller-chcmx CMD : path or command that calls a moddified version of coars"
   , "                        CHCMax with a timeout as argument and the input on STDIN"
   , "                          needed : for --pruning 3 and --accel geom-chc"
-  , "                          default: 'call-maxsat.sh'"
+  , "                          default: 'scripts/call-maxsat.sh'"
+  , "   --caller-simplifier CMD : path or command that calls an external SMT formula simplifier"
+  , "                             with a timeout and optionally aggressiveness of simplification as arguments"
+  , "                             and the input on STDIN"
+  , "                             needed : if an external simplifier is to be used"
+  , "                             default: 'scripts/call-simplifier.sh'"
+  , "   --caller-generalizer CMD : path or command that calls an external SMT formula generalizer"
+  , "                             with a timeout and the input on STDIN"
+  , "                             needed : if attractor generalization is to be used"
+  , "                             default: 'scripts/call-generalizer.sh'"
   , "   --safe-mode : Validate the results of SMT solver tactics"
   ]
 
@@ -340,6 +358,17 @@ configParser = go defaultConfig
             "hard" -> go (cfg {accelerationLevel = 2}) ar
             _ -> Left $ "found invalid attractor acceleration difficulty: " ++ arg
         "--enable-summaries":sr -> go (cfg {enforcementSummaries = True}) sr
+        "--gen":arg:ar -> -- TODO Add a validation step to make sure that gen and simp are not explicitly set to something incompatible.
+          case arg of
+            "no" -> go (cfg {generalize = False, generalizeL2 = False}) ar
+            "l1" -> go (cfg {generalize = True, generalizeL2 = False, strongSimplification = True}) ar
+            "l2" -> go (cfg {generalize = True, generalizeL2 = True, strongSimplification = True}) ar
+            _ -> Left $ "found invalid generalization mode: " ++ arg
+        "--simp":arg:ar ->
+          case arg of
+            "basic" -> go (cfg {strongSimplification = False, generalize = False}) ar
+            "strong" -> go (cfg {strongSimplification = True}) ar
+            _ -> Left $ "found invalid simplification mode: " ++ arg
         -- Synthesis
         "--synt":sr -> go (cfg {generateProgram = True}) sr
         -- External tools
@@ -347,6 +376,8 @@ configParser = go defaultConfig
         "--caller-aut":arg:ar -> go (cfg {ltl2tgba = arg}) ar
         "--caller-muval":arg:ar -> go (cfg {muvalScript = arg}) ar
         "--caller-chcmx":arg:ar -> go (cfg {chcMaxScript = arg}) ar
+        "--caller-simplifier":arg:ar -> go (cfg {extSimpScript = arg}) ar
+        "--caller-generalizer":arg:ar -> go (cfg {extGenScript = arg}) ar
         -- Debug
         "--debug":ar -> go (cfg {debug = True}) ar
         "--safe-mode":ar -> go (cfg {safeMode = True}) ar

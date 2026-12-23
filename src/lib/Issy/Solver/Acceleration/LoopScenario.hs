@@ -78,7 +78,7 @@ accTarget conf arena loc indeps st = do
   fixedInv <- SMT.simplify conf $ FOL.exists (Set.toList deps) $ get st loc
   let st' = SymSt.map (\phi -> FOL.forAll (Set.toList indeps) (fixedInv `FOL.impl` phi)) st
   lg conf ["Guess fixed invariant", SMTLib.toString fixedInv]
-  st' <- SymSt.simplify conf st'
+  st' <- SymSt.simplifyStrong conf st'
   lg conf ["Guess new target", strSt arena st']
   checkImpl <-
     allM

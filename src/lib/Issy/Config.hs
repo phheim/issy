@@ -76,6 +76,10 @@ data Config = Config
   -- ^ Path to script that should be used to call MuVal (part of the coar toolsuite)
   , chcMaxScript :: String
   -- ^ Path to script that should be used to call CHCMax (part of the coar toolsuite)
+  , extSimpScript :: String
+  -- ^ Path to script that should be used to call the symbolic formula simplifier
+  , extGenScript :: String
+  -- ^ Path to script that should be used to call the symbolic formula generalizer
     --
     -- Fixed constants
     --
@@ -85,6 +89,10 @@ data Config = Config
   -- ^ Fixed timeout for CHCMax calls in seconds.
   , chcTimeout :: Int
   -- ^ Fixed timeout for CHC calls (to z3) in seconds.
+  , extSimpTimeOut :: Int
+  -- ^ Fixed timeout for calls to simplifier in seconds.
+  , extGenTimeOut :: Int
+  -- ^ Fixed timeout for calls to generalizer in seconds.
   --
   -- Debug
   --
@@ -99,6 +107,12 @@ data Config = Config
   -- ^ translates RPGs to symbolic games before starting the solving. If
   -- this is viable, we might remove the RPG solving part in the long run
   -- By default, this methods should not be used.
+  , strongSimplification :: Bool
+  -- ^ During term simplification additionally calls an external simplifier.
+  , generalize :: Bool
+  -- ^ Indicates if generalization is enabled.
+  , generalizeL2 :: Bool
+  -- ^ Indicates if level 2 generalization (aka generalizations of generalizations) is enabled.
   }
 
 ---------------------------------------------------------------------------------------------------
@@ -131,17 +145,24 @@ defaultConfig =
     -- External tools
     , z3cmd = "z3"
     , ltl2tgba = "ltl2tgba"
-    , muvalScript = "call-muval.sh"
-    , chcMaxScript = "call-maxsat.sh"
+    , muvalScript = "scripts/call-muval.sh"
+    , chcMaxScript = "scripts/call-maxsat.sh"
+    , extSimpScript = "scripts/call-simplifier.sh"
+    , extGenScript = "scripts/call-generalizer.sh"
     -- Constants
     , chcTimeout = 10
     , muvalTimeOut = 5
     , chcMaxTimeOut = 15
+    , extSimpTimeOut = 300
+    , extGenTimeOut = 10
     -- Debug
     , debug = False
     , safeMode = False
     -- Experimental
     , removeRPGs = False
+    , strongSimplification = True
+    , generalize = True
+    , generalizeL2 = True
     }
 
 ---------------------------------------------------------------------------------------------------

@@ -24,6 +24,7 @@ module Issy.Games.SymbolicState
   , disjS
   , difference
   , simplify
+  , simplifyStrong
   , implies
   , locations
   , symbols
@@ -44,7 +45,7 @@ import Issy.Config (Config)
 import Issy.Games.Locations (Loc)
 import Issy.Logic.FOL (Symbol, Term)
 import qualified Issy.Logic.FOL as FOL
-import qualified Issy.Logic.SMT as SMT (simplify, valid)
+import qualified Issy.Logic.SMT as SMT (simplify, simplifyStrong, valid)
 import qualified Issy.Printers.SMTLib as SMTLib (toString)
 import Issy.Utils.Logging
 
@@ -104,6 +105,10 @@ disj s l f = set s l $ FOL.orf [f, s `get` l]
 implies :: Config -> SymSt -> SymSt -> IO Bool
 implies cfg (SymSt a) b =
   SMT.valid cfg $ FOL.andf $ (\l -> (SymSt a `get` l) `FOL.impl` (b `get` l)) <$> Map.keys a
+
+-- | Apply simplifications to a symbolic state. This operation will invoke an SMT solver.
+simplifyStrong :: Config -> SymSt -> IO SymSt
+simplifyStrong cfg (SymSt s) = SymSt <$> mapM (SMT.simplifyStrong cfg) s
 
 -- | Apply simplifications to a symbolic state. This operation will invoke an SMT solver.
 simplify :: Config -> SymSt -> IO SymSt

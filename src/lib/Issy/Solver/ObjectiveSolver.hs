@@ -59,6 +59,8 @@ registerStats =
   Stats.registerCnt "Acceleration Attempts"
     . Stats.registerCnt "Acceleration Success"
     . Stats.registerCnt "Summary Applications"
+    . Stats.registerCnt "Generalization Attempts"
+    . Stats.registerCnt "Generalization Success"
 
 ---------------------------------------------------------------------------------------------------
 -- Safety and reachability solving
@@ -135,7 +137,7 @@ iterBuechi conf solst player arena accept init =
               else progOp
       --
       lg conf ["B_i =", strSt arena bset]
-      cset <- SymSt.simplify conf $ cpreS player arena bset
+      cset <- SymSt.simplifyStrong conf $ cpreS player arena bset
       lg conf ["C_i =", strSt arena cset]
       (wset, solst, subProg) <-
         attractorEx conf solst (opponent player) arena noCheck $ SymSt.map FOL.neg cset
@@ -149,7 +151,7 @@ iterBuechi conf solst player arena accept init =
       (wset, progOp) <-
         if accelerateObjective conf
           then do
-            fset' <- SymSt.simplify conf $ fset `SymSt.difference` wset
+            fset' <- SymSt.simplifyStrong conf $ fset `SymSt.difference` wset
             flocs <- Set.fromList . map fst <$> filterM (SMT.sat conf . snd) (SymSt.toList fset')
             foldM
               (\(wset, progOp) loc -> do
@@ -158,7 +160,7 @@ iterBuechi conf solst player arena accept init =
                  if success
                    then do
                      lg conf ["Buechi acceleration succeeded"]
-                     wset <- set wset loc <$> SMT.simplify conf (FOL.orf [get wset loc, wsetAccel])
+                     wset <- set wset loc <$> SMT.simplifyStrong conf (FOL.orf [get wset loc, wsetAccel])
                      pure (wset, Synt.callOnSt wset subProg progOp)
                    else do
                      lg conf ["Buechi acceleration failed"]
@@ -167,7 +169,7 @@ iterBuechi conf solst player arena accept init =
               flocs
           else pure (wset, progOp)
       --
-      fset' <- SymSt.simplify conf $ fset `SymSt.difference` wset
+      fset' <- SymSt.simplifyStrong conf $ fset `SymSt.difference` wset
       lg conf ["F_i+1 =", strSt arena fset']
       fp <- SymSt.implies conf fset fset'
       if fp
@@ -251,7 +253,7 @@ solveParity conf solst arena colors init = do
             lg conf ["Zielonka first recursion"]
             ((winPl, progP1), (winOp, progO1), solst) <- playerSet player <$> zielonka solst arena'
             lg conf ["Again in", strSt arena full]
-            winOp <- SymSt.simplify conf winOp
+            winOp <- SymSt.simplifyStrong conf winOp
             if SymSt.null winOp
               then do
                 -- In this case either 'player' player can win from everywhere where it cannot

@@ -24,6 +24,7 @@ module Issy.Utils.Extra
   , andM
   , rightToMaybe
   , firstJustsM
+  , partitionM
   , -- String related operations
     firstLine
   , paraInbetween
@@ -117,6 +118,14 @@ firstJustsM (m:mr) = do
   case r of
     Just r -> pure (Just r)
     Nothing -> firstJustsM mr
+
+-- | Monadic version of 'partition'. Always evaluates the predicate on all elements.
+partitionM :: Monad m => (a -> m Bool) -> [a] -> m ([a], [a])
+partitionM pred = foldr accum (pure ([],[]))
+  where
+    accum elem acc = do
+      (t,f) <- acc
+      ifM (pred elem) (pure (elem:t, f)) (pure (t, elem:f))
 
 ---------------------------------------------------------------------------------------------------
 -- String related

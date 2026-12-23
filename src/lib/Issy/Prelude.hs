@@ -62,6 +62,7 @@ module Issy.Prelude
   , denominator
   , numerator
   , swap
+  , (&)
   , -- Monad operations
     (<=<)
   , (>=>)
@@ -69,6 +70,8 @@ module Issy.Prelude
   , foldM
   , unless
   , when
+  , -- Arrow operations
+    (>>>)
   , -- IO operations
     die
   ) where
@@ -96,6 +99,8 @@ import Data.List (nub)
 import Data.Maybe (fromJust, fromMaybe, mapMaybe)
 import Data.Ratio ((%), denominator, numerator)
 import Data.Tuple (swap)
+import Data.Function ((&))
+import Control.Arrow ((>>>))
 
 import Control.Monad ((<=<), (>=>), filterM, foldM, unless, when)
 

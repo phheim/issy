@@ -55,6 +55,7 @@ module Issy.Games.ReactiveProgramArena
   , inducedSubArena
   , -- Synthesis
     syntCPre
+  , syntCPreGen
   ) where
 
 ---------------------------------------------------------------------------------------------------
@@ -71,6 +72,7 @@ import qualified Issy.Logic.FOL as FOL
 import qualified Issy.Logic.SMT as SMT
 import Issy.Utils.Extra hiding (reachables)
 import qualified Issy.Utils.OpenList as OL
+import qualified Issy.Printers.SMTLib as SMTLib
 
 ---------------------------------------------------------------------------------------------------
 -- RPG Transitions
@@ -283,7 +285,7 @@ removeAttrEnv conf st arena = do
 removeAttrSys :: Config -> SymSt -> RPArena -> IO RPArena
 removeAttrSys conf st arena = do
   interSt <-
-    SymSt.simplify conf $ SymSt.symSt (locations arena) (\l -> sysPre arena l (SymSt.get st))
+    SymSt.simplifyStrong conf $ SymSt.symSt (locations arena) (\l -> sysPre arena l (SymSt.get st))
   arena <- removeAttrEnv conf st arena
   foldM
     (\arena l -> do
@@ -534,4 +536,70 @@ syntCPre conf arena locVar toLoc loc cond target = do
       Map.insert locVar (FOL.intConst (toLoc loc))
         $ Map.fromSet (\var -> Map.findWithDefault (Vars.mk (variables arena) var) var upd)
         $ Vars.stateVars (variables arena)
+
+syntCPreGen ::
+     Config -> RPArena -> Symbol -> [(Symbol, Maybe Integer)] -> (Loc -> Integer) -> Loc -> Term -> SymSt -> IO [(Symbol, Term)]
+syntCPreGen conf arena locVar params toLoc loc cond target = do
+  lgd conf ["Synthesize (generalization) in", locName arena loc, "on", SymSt.toString (locName arena) target]
+  lgd conf ["synthesize for cond", SMTLib.toString cond]
+  let preCond = FOL.andf [cond, inv arena loc, validInput arena loc, paramsRange]
+  preCond <-  SMT.simplifyStrongConfigurable conf 1 preCond
+  lgd conf ["preCond", SMTLib.toString preCond]
+
+  Map.toList <$> syntTrans preCond (trans arena loc)
+  where
+    syntTrans preCond =
+      \case
+        TIf cond tt tf -> do
+          let recT = syntTrans (FOL.andf [preCond, cond]) tt
+          let recF = syntTrans (FOL.andf [preCond, FOL.neg cond]) tf
+          satT <- SMT.sat conf $ FOL.andf [preCond, cond]
+          satF <- SMT.sat conf $ FOL.andf [preCond, FOL.neg cond]
+          case (satT, satF) of
+            (False, _) -> recF
+            (_, False) -> recT
+            _ -> do
+              mt <- recT
+              Map.unionWith (FOL.ite cond) mt <$> recF
+        TSys upds -> do
+          preCond <- SMT.simplify conf preCond
+          selectUpds preCond upds
+    --
+    selectUpds preCond =
+      \case
+        [] -> error "assert: unreachable code - partiy game extraction made a mistake!"
+        (upd, loc):ur -> do
+          let uassign = updateAssign upd loc
+          
+          let post = target `SymSt.get` loc
+          post <- SMT.simplifyStrongConfigurable conf 1 $ post
+          
+          let preSt = FOL.mapTermM upd $ FOL.andf [post, inv arena loc]
+          preSt <- SMT.simplify conf preSt
+          let paramVars = map fst params
+
+          let preStQ = FOL.forAll paramVars $ paramsRange `FOL.impl` preSt
+          preStQ <- SMT.simplifyStrongConfigurable conf 1 $ preStQ
+          satPre <- SMT.sat conf preStQ
+
+          preCond' <- SMT.simplify conf $ FOL.andf [preCond, FOL.neg preSt]
+          satOther <- SMT.sat conf preCond'
+
+          if satPre
+            then if satOther
+                   then Map.unionWith (FOL.ite preStQ) uassign <$> selectUpds preCond' ur
+                   else pure uassign
+            else selectUpds preCond ur
+    --
+    paramsRange = FOL.andf $ map paramRange params
+
+    paramRange (pv, pb) = case pb of
+      Nothing -> (FOL.ivarT pv `FOL.geqT` FOL.intConst 1)
+      Just b  -> FOL.andf [(FOL.ivarT pv `FOL.geqT` FOL.intConst 1),
+                            (FOL.ivarT pv `FOL.leqT` FOL.intConst b)]
+    --
+    updateAssign upd loc =
+      Map.insert locVar (FOL.intConst (toLoc loc))
+        $ Map.fromSet (\var -> Map.findWithDefault (Vars.mk (variables arena) var) var upd)
+        $ Vars.stateVars (variables arena)        
 ---------------------------------------------------------------------------------------------------

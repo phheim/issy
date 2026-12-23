@@ -23,6 +23,7 @@ module Issy.Solver.Synthesis
   , -- Add steps
     enforceTo
   , enforceFromTo
+  , enforceGenTo
   , callOn
   , callOnSt
   , returnOn
@@ -40,6 +41,7 @@ module Issy.Solver.Synthesis
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import Issy.Prelude
+-- import qualified Streaming.Prelude as S
 
 import Issy.Config (generateProgram)
 import qualified Issy.Games.Locations as Locs
@@ -50,7 +52,10 @@ import Issy.Logic.Reasoning (skolemize)
 import qualified Issy.Logic.SMT as SMT
 import qualified Issy.Printers.SMTLib as SMTLib
 import Issy.Solver.GameInterface
+import qualified Issy.Logic.FOL as SMT
+import qualified Issy.Solver.Generalization as Gen
 import Issy.Utils.Extra (mapSecond)
+import Issy.Solver.Generalization (parameterVariable)
 
 ---------------------------------------------------------------------------------------------------
 -- Bookkeeping
@@ -100,6 +105,8 @@ data LoopSyBo = LoopSyBo
 data BookType
   = Enforce Loc Term SymSt
   -- ^ enforce the given symbolic state
+  | EnforceGen Loc Term SymSt (Maybe Integer) Bool Term [Gen.AttrStepType]
+  -- ^ enforce the given symbolic state using generalization
   | SubProg [(Loc, Term)] SyBo
   -- ^ execute a sub-program/arena, like a loop arena part
   | Return Loc Term
@@ -152,6 +159,11 @@ enforceTo loc cond trg = addTrans $ Enforce loc cond trg
 enforceFromTo :: SymSt -> SymSt -> SyBo -> SyBo
 enforceFromTo src trg = chainOn (\loc cond -> enforceTo loc cond trg) src
 
+-- | Append an generalized enforcement step from a given location and term into a symbolic 
+-- to the actions inside a book kept data structure.
+enforceGenTo :: Loc -> Term -> SymSt -> Maybe Integer -> Bool -> Term -> [Gen.AttrStepType] -> SyBo -> SyBo
+enforceGenTo loc cond trg bound subset genTerm stepsTrace = addTrans $ EnforceGen loc cond trg bound subset genTerm stepsTrace
+
 -- | Append calling a sub-part given a location and term as a guard.
 callOn :: Loc -> Term -> SyBo -> SyBo -> SyBo
 callOn loc cond sub = addTrans $ SubProg [(loc, cond)] sub
@@ -201,6 +213,7 @@ mapTerms f =
   where
     mapTrans = \case
         Enforce loc cond st -> Enforce loc (f cond) (SymSt.map f st)
+        EnforceGen loc cond st b sub t mst -> EnforceGen loc (f cond) (SymSt.map f st) b sub (f t) mst
         Return loc cond -> Return loc (f cond)
         SubProg locConds sub -> SubProg (mapSecond f locConds) (mapTerms f sub)
 
@@ -238,6 +251,9 @@ symbolsBT =
     Enforce _ cond st -> Set.unions 
                           $ FOL.symbols cond 
                             : (map (FOL.symbols . snd) $ SymSt.toList st)
+    EnforceGen _ cond st _ _ _ _ -> Set.unions 
+                                  $ FOL.symbols cond 
+                                    : (map (FOL.symbols . snd) $ SymSt.toList st)
     Return _ cond -> FOL.symbols cond
     SubProg locConds prog -> Set.unions
                               $ symbols prog
@@ -369,6 +385,10 @@ extractTT conf locVar arena mapLoc =
           $ map (\(v, t) -> (v, varSort locVar arena v, t))
           $ filter (uncurry isProperAssign) assigns
       pure $ condStmt $ Sequence [Read, assigns, Continue]
+    EnforceGen loc cond target bound subset genTerm stepsTrace -> do
+      condStmt <- Cond <$> buildCond loc cond
+      loop <- extractGenProg conf locVar arena loc target bound [] subset genTerm stepsTrace
+      pure $ condStmt $ Sequence [loop, Continue]
 
   where
     buildCond loc cond = do
@@ -378,6 +398,115 @@ extractTT conf locVar arena mapLoc =
           $ "synthesis failure: could not qelim" ++ SMTLib.toString cond
         pure $ FOL.andf [isLoc locVar loc, cond]
     buildMultiLocCond locConds = FOL.orf <$> mapM (uncurry buildCond) locConds
+
+
+extractGenProg :: Config -> Symbol -> Arena -> Loc -> SymSt -> (Maybe Integer) -> [(Symbol, Maybe Integer)] -> Bool -> Term -> [Gen.AttrStepType] -> IO Prog
+extractGenProg conf locVar arena loc target bound extraParams subset genTerm stepsTrace = do
+  lgd conf ["Extracting program for generalization step."]
+  lgd conf ["loc: ", locName arena loc]
+  lgd conf ["target: ", strSt arena target]
+  lgd conf ["genTerm: ", SMTLib.toString genTerm]
+  lgd conf ["TRACE ", show stepsTrace] 
+  -- let zeroStep = SymSt.disj target loc (FOL.setSymbolTo Gen.parameterVariable (FOL.minusT [FOL.ivarT Gen.parameterVariable,  FOL.intConst 1]) genTerm)
+  -- let zeroStep = set target loc (FOL.setSymbolTo Gen.parameterVariable (FOL.minusT [FOL.ivarT Gen.parameterVariable,  FOL.intConst 1]) genTerm)
+  let zeroStep = set target loc lowerGenTerms
+  stepAssigns <- run zeroStep stepsTrace
+  let targetCheck = Sequence $ map (\(l,c) -> Cond (FOL.andf [isLoc locVar l, c]) Break) $ SymSt.toList target
+  lgd conf ["target: ", strSt arena target] 
+  pure $ InfLoop $ Sequence $ [targetCheck] ++ stepAssigns
+  where
+    -- subset = False -- compute or store
+    params = Gen.parameterVariable : map fst extraParams
+
+    lowerGenTerms = FOL.andf[if subset then lowerGenTermsSubset else lowerGenTermsNoSubset, paramsBound]
+    lowerGenTermsNoSubset = FOL.exists [symJ] (FOL.andf [FOL.geqT pVarJ (FOL.intConst 0), FOL.ltT pVarJ pVar, FOL.setSymbolTo parameterVariable pVarJ genTerm])
+    lowerGenTermsSubset = FOL.setSymbolTo parameterVariable pVarPrev genTerm
+    paramBound pBound = case pBound of
+      Nothing -> FOL.geqT pVar (FOL.intConst 0)
+      Just b -> FOL.andf [FOL.geqT pVar (FOL.intConst 0), FOL.leqT pVar (FOL.intConst b)]
+    paramsBound = FOL.andf $ map (paramBound.snd) extraParams
+    pVar = FOL.ivarT parameterVariable
+    pVarPrev = pVar `FOL.subT` (FOL.intConst 1)
+    pVarPrev2 = pVar `FOL.subT` (FOL.intConst 2)
+    pVarJ = FOL.ivarT symJ
+    symJ = "param$$j"
+
+    lastStep = Gen.attrStepTypeSt $ last stepsTrace
+    notLowerParam = if subset then notLowerParamSubset else notLowerParamNoSubset
+    notLowerParamSubset l = FOL.neg $ FOL.setSymbolTo parameterVariable pVarPrev2 (SymSt.get lastStep l)
+    notLowerParamNoSubset l = FOL.forAll [symJ] (FOL.andf [FOL.geqT pVarJ (FOL.intConst 0), FOL.ltT pVarJ pVarPrev] `FOL.impl` FOL.neg (FOL.setSymbolTo parameterVariable pVarJ (SymSt.get lastStep l)))
+
+    level curr prev l = FOL.andf[SymSt.get curr l, FOL.neg (SymSt.get prev l), notLowerParam l]
+    levelSt curr prev = SymSt.symSt (locations arena) (level curr prev)
+
+    run _st [] = pure []
+    run st (Gen.ASCPreS nextSt : mst) = do
+      lgd conf ["Extract cpre step in trace ", show loc]
+      -- next <- SymSt.simplifyStrong conf $ cpreS Sys arena st
+      -- let nextSt = SymSt.disjS st next
+      let cond = levelSt nextSt st
+      prog <- stepAssignmentsS (cond, st)
+      (prog:) <$> run nextSt mst
+    run st (Gen.ASMacro ms k nextSt : mst) = do
+      lgd conf ["Extract macro step in generalization in location", show loc]
+      let cond = levelSt nextSt st
+      (prog, _cpreM) <- extractMacroStep conf locVar arena st cond bound k ms
+      -- let nextSt = SymSt.disjS st cpreM
+      (prog:) <$> run nextSt mst
+
+
+    stepAssignmentsS (condParam, target) = do -- TODO: this builds implementations for more locations than necessary.
+      let locConds = SymSt.toList condParam
+      locConds' <- filterM (\(_, c) -> SMT.sat conf c) locConds
+      assigns <- mapM (stepAssignments target) locConds'
+      pure $ Sequence assigns
+ 
+    stepAssignments target (loc, condParamLoc) = do
+      condParamLoc' <- SMT.simplifyStrongConfigurable conf 1 $ FOL.andf [paramsBound, condParamLoc]
+      assigns <- syntCPreGen conf arena locVar ((Gen.parameterVariable,bound):extraParams) Locs.toNumber loc condParamLoc' target
+      assigns <-
+        pure
+          $ PAssign
+          $ map (\(v, t) -> (v, varSort locVar arena v, t))
+          $ filter (uncurry isProperAssign) assigns
+      cond <- SMT.simplifyStrongConfigurable conf 1 $ SMT.exists params condParamLoc'
+      let condStmt = Cond $ FOL.andf [isLoc locVar loc, cond]
+      pure $ condStmt $ Sequence [Read, assigns, Continue]
+
+extractMacroStep :: Config -> Symbol -> Arena -> SymSt -> SymSt -> (Maybe Integer) -> Term -> Gen.MacroStep -> IO (Prog, SymSt)
+extractMacroStep conf locVar arena target entryCond bound paramOffset macroStep = do
+  lgd conf ["Added by macro step", strSt arena appliedConcl]
+  -- The param1 should have the same ghost value in base, concl, and genTerm.
+  let targetCheck' = FOL.andf [FOL.ivarT Gen.parameterVariable `FOL.geqT` FOL.intConst 1, appliedBase, get target loc]
+  lgd conf ["targetCheck' ", SMTLib.toString targetCheck']
+  targetCheck <- SMT.simplifyStrongConfigurable conf 1 $ SMT.exists [Gen.parameterVariable] targetCheck'
+  lgd conf ["targetCheck ",SMTLib.toString targetCheck]
+  let targetC = SymSt.symSt (locations arena) (\l' -> if loc == l' then targetCheck else FOL.false)
+  
+  let genTerm' = FOL.setSymbolTo Gen.parameterVariable0 (FOL.ivarT Gen.parameterVariable) genTerm
+  lgd conf ["genTerm'  ",SMTLib.toString genTerm']
+  
+  -- Note: macro steps are always unbouned and
+  -- they assume either a subset rel or a param decrease by exactly one.
+  loopProg <- extractGenProg conf locVar arena loc targetC Nothing [(Gen.parameterVariable1, bound)] True genTerm' tr
+
+  let condParamLoc' = FOL.andf [FOL.ivarT Gen.parameterVariable `FOL.geqT` FOL.intConst 1, get appliedConcl loc, get entryCond loc]
+  cond <- SMT.simplifyStrongConfigurable conf 1 $ SMT.exists [Gen.parameterVariable] condParamLoc'
+  lgd conf ["cond ", SMTLib.toString cond]
+
+  let condStmt = Cond $ FOL.andf [isLoc locVar loc, cond]
+  let prog = condStmt $ Sequence [loopProg, Continue]
+  pure (prog, appliedConcl)
+  where
+    concl = Gen.msConclusion macroStep
+    appliedConcl = toSymSt $ applyOffset concl
+    loc = Gen.msLoc macroStep
+    base = Gen.msBase macroStep
+    appliedBase = applyOffset base
+    genTerm = Gen.msGenTerm macroStep
+    tr = Gen.msStepTrace macroStep
+    applyOffset = FOL.setSymbolTo Gen.parameterVariable1 (FOL.addT [FOL.ivarT Gen.parameterVariable, paramOffset])
+    toSymSt t = SymSt.symSt (locations arena) (\l' -> if loc == l' then t else FOL.false)
 
 varSort :: Symbol -> Arena -> Symbol -> Sort
 varSort locVar arena var

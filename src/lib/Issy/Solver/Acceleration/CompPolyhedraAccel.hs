@@ -216,7 +216,7 @@ iterA conf heur player arena attr shadow =
               (Synt.enforceTo l new attr prog)
           | visits l vcnt == H.iterAMaxCPres heur && extendAcceleration conf && arena `cyclicIn` l -> do
             lg conf ["Nest acceleration in", locName arena l]
-            attr <- SymSt.simplify conf attr
+            attr <- SymSt.simplifyStrong conf attr
             (accelRes, accelProg) <- accelReach conf heur player arena l attr
             if accelRes == FOL.false
               then do

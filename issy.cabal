@@ -27,6 +27,8 @@ library
       base
     , containers
     , process
+    , transformers
+    , streaming
     , hanoi
     , tsl-parser
 
@@ -96,6 +98,7 @@ library
     , Issy.Solver.Attractor
     , Issy.Solver.EnforcementSummaries
     , Issy.Solver.GameInterface
+    , Issy.Solver.Generalization
     , Issy.Solver.ObjectiveSolver
     , Issy.Solver.Synthesis
     , Issy.Specification

@@ -72,12 +72,16 @@ skolemDirect conf vars pre term
   | null freeSkolems = pure []
   | otherwise = do
     lgd conf ["Skolemize with SMT on", strL fst freeSkolems]
+    term <- SMT.simplifyStrongConfigurable conf 4 term
     let termSkolem = FOL.mapTerm (\v s -> justOn (isSkolem v) (skolem v s)) term
     let f = FOL.impl pre termSkolem
     let query = FOL.pushdownQE $ FOL.forAll (Set.toList (FOL.frees f)) f
     model <- SMT.satModel conf query
     case model of
-      Nothing -> error $ "assert: precondition was not proper"
+      Nothing -> do
+        lgd conf ["pre:", SMTLib.toString pre]
+        lgd conf ["term:", SMTLib.toString term]
+        error $ "assert: precondition was not proper"
       Just model -> do
         model <- pure $ map unskolem $ Map.toList $ FOL.modelToMap model
         lgd conf ["Skolem model", strL (strP id SMTLib.toString) model]
@@ -123,7 +127,7 @@ eqElim conf vars eqHints pre term = do
         case sk of
           Nothing -> go term skolems vr
           Just sk -> do
-            term <- SMT.simplify conf $ FOL.setSymbolTo var sk term
+            term <- SMT.simplifyStrongConfigurable conf 1 $ FOL.setSymbolTo var sk term
             go term ((var, sk) : skolems) vr
 
     encodeVarHint (_,v,eqs) = 
@@ -159,7 +163,7 @@ parAssignEqElim conf eqHints pre term = do
       satT <- SMT.sat conf $ FOL.andf [condSet, pre]
       if satT
         then do
-          condSet <- SMT.simplify conf condSet
+          condSet <- SMT.simplifyStrongConfigurable conf 1 condSet
           pre <- SMT.simplify conf $ FOL.andf [pre, FOL.neg condSet]
           satE <- SMT.sat conf pre
           if satE
@@ -195,13 +199,13 @@ tryEqElim conf eqHints vars pre term var = do
         [] -> pure Nothing
         eq:eqr -> do
           let substEq = FOL.setSymbolTo var eq term
-          substEq <- SMT.simplify conf substEq
+          substEq <- SMT.simplifyStrongConfigurable conf 1 substEq
           let condSet = FOL.exists (map fst vars) $ substEq 
-          condSet <- SMT.simplify conf condSet
+          condSet <- SMT.simplifyStrongConfigurable conf 1 condSet
           satT <- SMT.sat conf condSet
           if satT
             then do
-              pre <- SMT.simplify conf $ FOL.andf [pre, FOL.neg condSet]
+              pre <- SMT.simplifyStrongConfigurable conf 1 $ FOL.andf [pre, FOL.neg condSet]
               satE <- SMT.sat conf pre
               if satE
                 then fmap (FOL.ite condSet eq) <$> go pre eqr
